@@ -20,8 +20,7 @@ configs/               one yaml per task
 arc_main.py            ARC: modes E / M / check / eval
 knowledge_main.py      knowledge: modes E / M / check / eval, per round
 run_knowledge_rounds.py  runs the knowledge rounds (E, M, check for each round, then eval)
-knowledge_diagnostics.py extra checks on a finished run
-extra_experiments/     experiments not in the paper
+extra_experiments/     experiments not in the paper, and rescoring the authors' self-edits
 original_seal/         code taken from the authors' repo (ARC data handling, prompts)
 ```
 
