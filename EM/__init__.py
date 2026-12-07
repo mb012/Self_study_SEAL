@@ -1,0 +1,4 @@
+from EM.arc_expectation import ArcExpectation
+from EM.arc_maximization import ArcMaximization
+from EM.knowledge_expectation import KnowledgeExpectation
+from EM.knowledge_maximization import KnowledgeMaximization

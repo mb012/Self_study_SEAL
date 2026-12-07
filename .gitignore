@@ -1,0 +1,13 @@
+arc_results/
+knowledge_results/
+*.log
+
+data/*.json
+data/authors_3b/
+data/authors_gpt4_1/
+
+__pycache__/
+*.pyc
+.vscode/
+.ipynb_checkpoints/
+*.txt

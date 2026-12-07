@@ -1,0 +1,55 @@
+seed: 42
+folder: knowledge_results/run50
+
+model_id: "Qwen/Qwen2.5-3B"
+
+# "E" data collection, "M" optimization, "check" sanity checks of the saved SEAL model, "eval" final evaluation
+mode: E
+grader: judge
+eval_file: data/squad_val.json
+
+train_file: data/squad_train.json
+n_train_passages: 50
+round: 1
+round_train_starts: [30, 80]
+n_check_passages: 10
+n_passage_only_eval: 1
+self_edit:
+  temperature: 1.0
+  top_p: 0.95
+  max_new_tokens: 1024
+  n_per_passage: 5
+  n_per_passage_eval: 1
+eval:
+  n_passages: 100
+  qa_max_new_tokens: 64
+  judge_model_id: "Qwen/Qwen2.5-14B-Instruct"
+lora_data_generation:
+  r: 32
+  alpha: 64
+  target_modules: [q_proj, v_proj]
+  n_reward_runs: 3
+  training:
+    lr: 1.0e-3
+    n_epochs: 10
+    batch_size: 1
+    warmup_steps: 0
+    weight_decay: 0.0
+    max_steps: null
+    log_loss: false
+    max_grad_norm: 1.0
+    lr_scheduler: linear
+lora_model_optimization:
+  r: 64
+  alpha: 128
+  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  training:
+    lr: 3.0e-4
+    n_epochs: 2
+    batch_size: 10
+    warmup_steps: 0
+    weight_decay: 0.0
+    max_steps: null
+    log_loss: true
+    max_grad_norm: 1.0
+    lr_scheduler: linear
