@@ -45,7 +45,7 @@ The paper reports 20% / 72.5% / 100%, with a different evaluation (see below).
 | No adaptation | 22.2 | |
 | Train on passage only | 31.2 | |
 | Passage + base model self-edits | 39.9 | 40.4 |
-| Passage + SEAL self-edits (1 round) | 45.8 | |
+| Passage + SEAL self-edits (1 round) | 45.8 | 43.1 |
 | Passage + SEAL self-edits (2 rounds) | 44.9 | 42.8 |
 | Passage + GPT-4.1 self-edits (84 passages) | 43.8 | |
 
@@ -61,7 +61,13 @@ Additional experiments that are not in the paper, all on the knowledge task.
 
 **What SEAL learned.** SEAL self-edits contain the gold answer much more often than base self-edits (73% vs 55%), at the same length. It learned to restate the specific facts of the passage.
 
-**One round or two?** The round 1 model already gets the full gain, and round 2 adds nothing. After round 1 the self-edits of a passage are more alike, so best-of-5 has less to choose from and the round 2 signal is weaker against the same noise.
+**One round or two?** The round 1 model already gets the full gain, and round 2 adds nothing. The authors' self-edits show the same, round 1 and round 2 score the same in my pipeline. In the paper (7B) round 2 still adds about 3 points. They give no per-round numbers for 3B. After round 1 the self-edits of a passage are more alike, so best-of-5 has less to choose from and the round 2 signal is weaker against the same noise.
+
+**Effect on general knowledge.** The SEAL training rounds fine-tune the model on its best self-edits, which could hurt what it already knows. It does not. MMLU (5-shot) stays the same after round 1 and drops by only half a point after round 2 (`extra_experiments/forgetting_mmlu.py`).
+
+**Learning passages one after the other.** Here the model learns a series of passages, and each update is merged into the weights before the next one (`extra_experiments/forgetting_continual_passage.py`). Earlier passages are forgotten, and the damage goes further. Each merged update also hurts passages the model has not trained on yet, and its self-edits get shorter, so later passages are learned worse. The SEAL model forgets as much as the base model. With a ten times smaller learning rate (`--lr 1e-4`) nothing is forgotten and the self-edits stay full, but each passage is learned much less. In the end the base model knows a little more than at the start, while with the larger learning rate it knows less. So the damage comes from the strong updates, not from learning many passages.
+
+![Learning passages one after the other](figures/continual_forgetting.png)
 
 **Reward noise.** The same self-edit trained several times gets quite different scores, and even after averaging 3 runs this noise is about as large as the real quality differences between the self-edits of one passage. So each best-of-5 pick is noisy. With 20 passages per round SEAL did not beat the base model, with 50 it did. In `extra_experiments/ttt_noise.py` I fixed the two sources of randomness in test-time training separately (20 passages × 5 runs):
 
