@@ -15,6 +15,17 @@ class Trainer:
         self.log_loss = train_cfg.log_loss
         self.max_grad_norm = train_cfg.max_grad_norm
         self.lr_scheduler = train_cfg.lr_scheduler
+        # the authors pad every document to a fixed length with EOS and keep the padding in the loss
+        self.pad_to_length = None
+        self.pad_token_id = None
+
+    def pad(self, input_ids, labels):
+        input_ids = input_ids[:, :self.pad_to_length]
+        labels = labels[:, :self.pad_to_length]
+        n_pad = self.pad_to_length - input_ids.shape[-1]
+        padding = torch.full((1, n_pad), self.pad_token_id, dtype=input_ids.dtype)
+        attention_mask = torch.cat([torch.ones_like(input_ids), torch.zeros_like(padding)], dim=-1)
+        return torch.cat([input_ids, padding], dim=-1), torch.cat([labels, padding], dim=-1), attention_mask
 
     def train(self, model, inputs, labels, lr, n_epochs):
         steps_per_epoch = math.ceil(len(inputs) / self.batch_size)
@@ -35,7 +46,12 @@ class Trainer:
             for start in range(0, len(indices), self.batch_size):
                 batch = indices[start:start + self.batch_size]
                 for i in batch:
-                    output = model(inputs[i].to(model.device), labels=labels[i].to(model.device))
+                    input_ids, label_ids, attention_mask = inputs[i], labels[i], None
+                    if self.pad_to_length is not None:
+                        input_ids, label_ids, attention_mask = self.pad(input_ids, label_ids)
+                        attention_mask = attention_mask.to(model.device)
+                    output = model(input_ids.to(model.device), attention_mask=attention_mask,
+                                   labels=label_ids.to(model.device))
                     # accumulate gradients
                     loss = output["loss"] / len(batch)
                     if self.log_loss:

@@ -4,9 +4,10 @@ My reimplementation of [Self-Adapting Language Models (SEAL)](https://arxiv.org/
 
 In SEAL the model writes its own training data ("self-edits"), gets fine-tuned on it, and is rewarded by how well it does after the update. The outer loop is ReST-EM. It samples self-edits, keeps the ones with the best reward, fine-tunes the model on them and repeats.
 
-I implemented both parts of the paper:
+I implemented all three parts of the paper:
 - **ARC** (few-shot abstract reasoning): the self-edit is a config that chooses data augmentations and training hyperparameters for test-time training.
 - **Knowledge incorporation** (SQuAD): the self-edit is a list of implications of a passage. The model is fine-tuned on them and then has to answer questions about the passage without seeing it.
+- **Continual learning** (SQuAD): the model learns passages one after the other, and each update stays in the weights.
 
 ## Structure
 
@@ -16,12 +17,13 @@ EM/                    E step (collect self-edits + rewards) and M step (fine-tu
 self_edit/             self-edit generators: build the prompt, sample, parse
 trainer.py             small training loop for the LoRA runs
 utils/                 evaluation, data, sanity checks
-configs/               one yaml per task
+configs/               one yaml per task, and one for the 7B knowledge runs
 arc_main.py            ARC: modes E / M / check / eval
 knowledge_main.py      knowledge: modes E / M / check / eval, per round
 run_knowledge_rounds.py  runs the knowledge rounds (E, M, check for each round, then eval)
-extra_experiments/     experiments not in the paper, and rescoring the authors' self-edits
+extra_experiments/     continual learning, experiments not in the paper, rescoring the authors' self-edits
 original_seal/         code taken from the authors' repo (ARC data handling, prompts)
+figures/               figures of this README and the script that makes them
 ```
 
 The shared logic is in the base classes (`Expectation`, `Maximization`, `SelfEditGenerator`), and each task only implements its own parts (prompt, parsing, test-time training data, reward, which records to keep).
@@ -65,10 +67,6 @@ Additional experiments that are not in the paper, all on the knowledge task.
 
 **Effect on general knowledge.** The SEAL training rounds fine-tune the model on its best self-edits, which could hurt what it already knows. It does not. MMLU (5-shot) stays the same after round 1 and drops by only half a point after round 2 (`extra_experiments/forgetting_mmlu.py`).
 
-**Learning passages one after the other.** Here the model learns a series of passages, and each update is merged into the weights before the next one (`extra_experiments/forgetting_continual_passage.py`). Earlier passages are forgotten, and the damage goes further. Each merged update also hurts passages the model has not trained on yet, and its self-edits get shorter, so later passages are learned worse. The SEAL model forgets as much as the base model. With a ten times smaller learning rate (`--lr 1e-4`) nothing is forgotten and the self-edits stay full, but each passage is learned much less. In the end the base model knows a little more than at the start, while with the larger learning rate it knows less. So the damage comes from the strong updates, not from learning many passages.
-
-![Learning passages one after the other](figures/continual_forgetting.png)
-
 **Reward noise.** The same self-edit trained several times gets quite different scores, and even after averaging 3 runs this noise is about as large as the real quality differences between the self-edits of one passage. So each best-of-5 pick is noisy. With 20 passages per round SEAL did not beat the base model, with 50 it did. In `extra_experiments/ttt_noise.py` I fixed the two sources of randomness in test-time training separately (20 passages × 5 runs):
 
 | Random | Run-to-run std |
@@ -79,6 +77,37 @@ Additional experiments that are not in the paper, all on the knowledge task.
 | Both | 0.216 |
 
 Either source alone gives almost all the noise, so fixing one of them does not help.
+
+## Continual learning
+
+Here the model learns 8 passages one after the other. For each passage it writes one self-edit and trains on it, and the update is merged into the weights before the next passage. After every step all 8 passages are evaluated. This follows the continual learning experiment of the paper (Figure 6), with 64 sequences of random passages, the same for every model (`extra_experiments/forgetting_continual_passage.py`).
+
+**Every model forgets.** With the paper's learning rate a passage is learned right after training on it and then forgotten over the next steps. Each update also hurts passages the model has not trained on yet. In the end every model knows less than at the start, at 3B and at 7B, with and without SEAL. The authors' figure shows the same pattern, with higher scores overall, already before any training.
+
+![Learning passages one after the other](figures/continual_all_models.png)
+
+*Each row is the accuracy on all 8 passages after training on the passages so far, averaged over 64 sequences. The boxed cell is the passage just trained on, cells below it are passages trained earlier and italic cells are passages not trained yet. All runs use the paper's learning rate (1e-3). My answers are graded by Qwen2.5-14B-Instruct and the authors' by GPT-4.1, so compare the pattern and not single cells. The authors only evaluated passages already trained (gray).*
+
+**My model or my code?** To find where the gap to the paper comes from, I ran the authors' released SEAL model in my code, and my 7B SEAL model in the authors' code with my judge.
+
+| | Before | Just trained − before | End − before |
+|---|---|---|---|
+| My model, my code | 0.26 | +0.10 | −0.05 |
+| Authors' model, my code | 0.26 | +0.07 | −0.05 |
+| My model, authors' code | 0.25 | +0.11 | −0.03 |
+| Authors' figure | 0.31 | +0.11 | −0.06 |
+
+Neither swap closes the gap, and all differences are within noise. The gap starts before any training, so it most likely comes from the judge (GPT-4.1 in the paper) or the random passages.
+
+**A smaller learning rate.** With half the learning rate (5e-4) most of the forgetting goes away. Each passage is learned at least as well, passages not trained yet are barely hurt, and both models end better than they started. The self-edits also stay long. With the larger learning rate they get shorter along the sequence, so later passages get less training data.
+
+**SEAL vs base.** At the smaller learning rate SEAL learns each passage clearly better than the base model, by about 5 points right after training. The advantage is largest on the first passage, where the model is still unchanged like in SEAL's training. There SEAL gains about 11 points more than base, and on later passages only about 3. It also seems to forget more, and after all 8 passages the difference is small and within noise. SEAL's reward only looks at the model right after a single update, so nothing in its training asks for knowledge that lasts.
+
+**Intruder dimensions.** [LoRA vs Full Fine-tuning: An Illusion of Equivalence](https://arxiv.org/abs/2410.21228) showed that LoRA adds new high-ranking directions to the weights, called intruder dimensions, and linked them to forgetting. I counted them in the q and v matrices, top singular vectors with similarity below 0.5 to all original ones (`extra_experiments/intruders.py`). They grow with every passage, and the smaller learning rate cuts them about five times, together with the forgetting. The paper also found more intruder dimensions with larger learning rates. SEAL has more than base mostly because its longer self-edits give more training documents.
+
+![Qwen2.5-7B at two learning rates](figures/continual_learning_rates.png)
+
+*Top, the same heatmaps for the 7B base and SEAL round 2 models at both learning rates. Bottom left, how much better SEAL is than base. Both models get the same 64 sequences, so for each sequence I subtract the base accuracy from the SEAL accuracy, once for the passage just trained on (the boxed cells) and once after all 8 passages (the last row). Hollow is lr 1e-3, filled is 5e-4. Bottom middle, the number of statements in each self-edit along the sequence. Bottom right, the number of intruder dimensions in the merged weights. Error bars and bands are one standard error over the 64 sequences. Answers are graded by Qwen2.5-14B-Instruct.*
 
 ## Differences from the paper
 
@@ -91,7 +120,9 @@ Knowledge incorporation
 - Judge: Qwen2.5-14B-Instruct instead of GPT-4.1.
 - 100 evaluation passages instead of 200, and 3 test-time training runs per self-edit in evaluation instead of 1 (training uses 3 in both).
 - Test-time training on the parsed items (one document per item, plus the passage) instead of the raw completion.
+- The judge sees only the first line of an answer instead of the whole answer.
+- Training documents are not padded by default. The authors pad each one to 2048 tokens with EOS tokens that count in the loss.
 
 ## Credit
 
-The code in `original_seal/`, `data/filter_dataset.py` and the prompts are from the authors' repo ([Continual-Intelligence/SEAL](https://github.com/Continual-Intelligence/SEAL), MIT license).
+The code in `original_seal/`, `data/filter_dataset.py`, the prompts and the continual learning results in `figures/authors_continual_7b.json` are from the authors' repo ([Continual-Intelligence/SEAL](https://github.com/Continual-Intelligence/SEAL), MIT license).
