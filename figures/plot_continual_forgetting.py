@@ -13,7 +13,7 @@ EPSILON = 0.5
 
 TXT, TXT2, GRID = "#191919", "#666666", "#e6e6e6"
 COLORS = {"base": "#257de0", "SEAL": "#f47230"}
-LINESTYLES = {"1e-3": ("-", "o"), "5e-4": ("--", "s")}
+LINESTYLES = {"1e-3": ("-", "o"), "5e-4": ("--", "s"), "1e-4": (":", "^")}
 CMAP = LinearSegmentedColormap.from_list("blue", ["#f4f9ff", "#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e"])
 CMAP.set_bad("#f2f2f2")
 plt.rcParams.update({"font.size": 9, "font.family": "DejaVu Sans", "axes.edgecolor": "#bbbbbb",
@@ -117,17 +117,18 @@ def plot_learning_rates(out):
     runs = {("base", "1e-3"): load("run50_7b", "Qwen2.5-7B"),
             ("SEAL", "1e-3"): load("run50_7b", "seal_model_round2"),
             ("base", "5e-4"): load("run50_7b", "Qwen2.5-7B", "0.0005"),
-            ("SEAL", "5e-4"): load("run50_7b", "seal_model_round2", "0.0005")}
+            ("SEAL", "5e-4"): load("run50_7b", "seal_model_round2", "0.0005"),
+            ("SEAL", "1e-4"): load("run50_7b", "seal_model_round2", "0.0001")}
 
-    fig = plt.figure(figsize=(20, 10.5))
-    gs = fig.add_gridspec(2, 15, height_ratios=[1.2, 1], hspace=0.5, wspace=1.2)
+    fig = plt.figure(figsize=(24, 10.5))
+    gs = fig.add_gridspec(2, 18, height_ratios=[1.2, 1], hspace=0.5, wspace=1.2)
     for idx, ((model, lr), run) in enumerate(runs.items()):
         ax = fig.add_subplot(gs[0, 3 * idx:3 * idx + 3])
         im = heatmap(ax, run["acc"].mean(0), f"7B {model if model == 'base' else 'SEAL round 2'}, lr {lr}",
                      show_rows=idx == 0, show_xlabel=True)
-    colorbar(fig.add_subplot(gs[0, 12:15]), im)
+    colorbar(fig.add_subplot(gs[0, 15:18]), im)
 
-    ax = fig.add_subplot(gs[1, 0:5])
+    ax = fig.add_subplot(gs[1, 0:6])
     line_panel(ax, "SEAL minus base", "accuracy difference", "")
     for offset, lr in [(-0.12, "1e-3"), (0.12, "5e-4")]:
         seal, base = runs[("SEAL", lr)]["acc"], runs[("base", lr)]["acc"]
@@ -141,7 +142,7 @@ def plot_learning_rates(out):
     ax.set_xlim(-0.6, 1.6)
     ax.legend(frameon=False, loc="upper right")
 
-    ax = fig.add_subplot(gs[1, 5:10])
+    ax = fig.add_subplot(gs[1, 6:12])
     line_panel(ax, "Self-edit length", "statements per self-edit", "step")
     for (model, lr), run in runs.items():
         ls, marker = LINESTYLES[lr]
@@ -152,7 +153,7 @@ def plot_learning_rates(out):
     ax.set_ylim(0, None)
     ax.legend(frameon=False, loc="lower left")
 
-    ax = fig.add_subplot(gs[1, 10:15])
+    ax = fig.add_subplot(gs[1, 12:18])
     line_panel(ax, "Intruder dimensions", f"count (similarity < {EPSILON})", "passages trained")
     for (model, lr), run in runs.items():
         ls, marker = LINESTYLES[lr]
@@ -162,7 +163,7 @@ def plot_learning_rates(out):
     ax.set_xticks(range(9))
     ax.legend(frameon=False, loc="upper left")
 
-    fig.suptitle("Qwen2.5-7B at two learning rates", x=0.125, ha="left", fontsize=18, fontweight="bold", color=TXT, y=0.985)
+    fig.suptitle("Qwen2.5-7B at different learning rates", x=0.125, ha="left", fontsize=18, fontweight="bold", color=TXT, y=0.985)
     fig.text(0.125, 0.947, "Judge Qwen2.5-14B-Instruct", fontsize=11, color=TXT2)
     fig.savefig(out, dpi=130, bbox_inches="tight", facecolor="white")
 
