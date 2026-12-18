@@ -65,9 +65,9 @@ Additional experiments that are not in the paper, all on the knowledge task.
 
 **One round or two?** The round 1 model already gets the full gain, and round 2 adds nothing. The authors' self-edits show the same, round 1 and round 2 score the same in my pipeline. In the paper (7B) round 2 still adds about 3 points. They give no per-round numbers for 3B. After round 1 the self-edits of a passage are more alike, so best-of-5 has less to choose from and the round 2 signal is weaker against the same noise.
 
-**Effect on general knowledge.** The SEAL training rounds fine-tune the model on its best self-edits, which could hurt what it already knows. It does not. MMLU (5-shot) stays the same after round 1 and drops by only half a point after round 2 (`extra_experiments/forgetting_mmlu.py`).
+**Effect on general knowledge.** The SEAL training rounds fine-tune the model on its best self-edits, which could hurt what it already knows. It does not. MMLU (5-shot) stays the same after round 1 and drops by only half a point after round 2.
 
-**Reward noise.** The same self-edit trained several times gets quite different scores, and even after averaging 3 runs this noise is about as large as the real quality differences between the self-edits of one passage. So each best-of-5 pick is noisy. With 20 passages per round SEAL did not beat the base model, with 50 it did. In `extra_experiments/ttt_noise.py` I fixed the two sources of randomness in test-time training separately (20 passages × 5 runs):
+**Reward noise.** The same self-edit trained several times gets quite different scores, and even after averaging 3 runs this noise is about as large as the real quality differences between the self-edits of one passage. So each best-of-5 pick is noisy. With 20 passages per round SEAL did not beat the base model, with 50 it did. I fixed the two sources of randomness in test-time training separately (20 passages × 5 runs):
 
 | Random | Run-to-run std |
 |---|---|
@@ -80,7 +80,7 @@ Either source alone gives almost all the noise, so fixing one of them does not h
 
 ## Continual learning
 
-Here the model learns 8 passages one after the other. For each passage it writes one self-edit and trains on it, and the update is merged into the weights before the next passage. After every step all 8 passages are evaluated. This follows the continual learning experiment of the paper (Figure 6), with 64 sequences of random passages, the same for every model (`extra_experiments/forgetting_continual_passage.py`).
+Here the model learns 8 passages one after the other. For each passage it writes one self-edit and trains on it, and the update is merged into the weights before the next passage. After every step all 8 passages are evaluated. This follows the continual learning experiment of the paper (Figure 6), with 64 sequences of random passages, the same for every model.
 
 **Every model forgets.** With the paper's learning rate a passage is learned right after training on it and then forgotten over the next steps. Each update also hurts passages the model has not trained on yet. In the end every model knows less than at the start, at 3B and at 7B, with and without SEAL. The authors' figure shows the same pattern, with higher scores overall, already before any training.
 
@@ -101,15 +101,35 @@ Neither swap closes the gap, and all differences are within noise. The gap start
 
 **A smaller learning rate.** With half the learning rate (5e-4) most of the forgetting goes away. Each passage is learned at least as well, passages not trained yet are barely hurt, and both models end better than they started. The self-edits also stay long. With the larger learning rate they get shorter along the sequence, so later passages get less training data. Going five times lower (1e-4) removes almost all the forgetting, but each passage is also learned much less, and SEAL ends below where it ends with 5e-4.
 
-**SEAL vs base.** At the smaller learning rate SEAL learns each passage clearly better than the base model, by about 5 points right after training. The advantage is largest on the first passage, where the model is still unchanged like in SEAL's training. There SEAL gains about 11 points more than base, and on later passages only about 3. It also seems to forget more, and after all 8 passages the difference is small and within noise. SEAL's reward only looks at the model right after a single update, so nothing in its training asks for knowledge that lasts.
+**SEAL vs base.** At the smaller learning rate SEAL learns each passage clearly better than the base model, by about 5 points right after training. The advantage is largest on the first passage, where the model is still unchanged like in SEAL's training. There SEAL is about 10 points ahead of base, and on later passages only about 4. It also seems to forget more, and after all 8 passages the difference is small and within noise. SEAL's reward only looks at the model right after a single update, so nothing in its training asks for knowledge that lasts.
 
-**Intruder dimensions.** [LoRA vs Full Fine-tuning: An Illusion of Equivalence](https://arxiv.org/abs/2410.21228) showed that LoRA adds new high-ranking directions to the weights, called intruder dimensions, and that scaling down the strongest one in each matrix after a fine-tune reduces forgetting. In its continual learning experiment, with six complete datasets trained one after the other, it also linked the loss of earlier tasks to them, but only counted them there. My setting is different, each update is a LoRA on the q and v matrices trained on a single passage, a much smaller change than a fine-tune on a whole dataset. I counted intruders after every passage, top singular vectors with similarity below 0.5 to all original ones (`extra_experiments/intruders.py`). They grow with every passage, and the smaller learning rate cuts them about five times, together with the forgetting. SEAL has more than base mostly because its longer self-edits give more training documents.
+**Why the advantage shrinks.** After the first passage the model is no longer the one SEAL was trained on. Both the model that writes the self-edit and the model that is trained on it have changed. To separate the two I reran passages 2 to 8 with self-edits written by the original SEAL model, and trained each self-edit again on the original model instead of the changed one. The table shows the average gain on passages 2 to 8 for SEAL at 5e-4.
 
-**Scaling them down.** To test whether intruders cause the forgetting I applied the paper's scaling (λ = 0.3) after every passage at lr 5e-4, in two experiments. In the first, intruders are identified against the model before the passage, which affects 1 to 4 of the 56 q and v matrices at each step. This catches the new ones of each passage, but small changes that build up over several passages are missed, and about two thirds of the intruders remain. In the second, they are identified against the original weights, which affects 4 to 7 matrices at each step and removes most of them. In both, learning and forgetting do not change. The forgetting the scaling fixed in the paper is damage to what the model knew before training. Here it is mostly earlier passages being overwritten by later updates, and at 5e-4 passages not trained yet are barely hurt, so there is little of the first kind to fix.
+| Self-edit written by | Trained on the changed model | Trained on the original model |
+|---|---|---|
+| Changed model | 0.18 ± 0.01 | 0.20 ± 0.01 |
+| Original model | 0.20 ± 0.01 | 0.21 ± 0.01 |
+
+The changed model writes slightly worse self-edits and also learns from them slightly worse, by about 2 points each.
+
+**Intruder dimensions.** [LoRA vs Full Fine-tuning: An Illusion of Equivalence](https://arxiv.org/abs/2410.21228) showed that LoRA adds new high-ranking directions to the weights, called intruder dimensions, and that scaling down the strongest one in each matrix after a fine-tune reduces forgetting. In its continual learning experiment, with six complete datasets trained one after the other, it also linked the loss of earlier tasks to them, but only counted them there. My setting is different, each update is a LoRA on the q and v matrices trained on a single passage, a much smaller change than a fine-tune on a whole dataset. I counted intruders after every passage, top singular vectors with similarity below 0.5 to all original ones. They grow with every passage, and the smaller learning rate cuts them about five times, together with the forgetting. SEAL has more than base mostly because its longer self-edits give more training documents.
+
+**Scaling them down.** To test whether intruders cause the forgetting I applied the paper's scaling (λ = 0.3) after every passage at lr 5e-4, in two experiments. In the first, intruders are identified against the model before the passage, which affects 1 to 4 of the 56 q and v matrices at each step. This catches the new ones of each passage, but small changes that build up over several passages are missed, and about two thirds of the intruders remain. In the second, they are identified against the original weights, which affects 4 to 7 matrices at each step and removes most of them. In both, learning and forgetting do not change. With the second, TriviaQA and MMLU also drop as much as without scaling. The paper fine-tuned on large task datasets, which add a few strong new directions to the weights. Here a passage at 5e-4 barely moves the top singular vectors, so the facts that are lost seem to sit outside them, where the scaling does not reach.
 
 ![Qwen2.5-7B at different learning rates](figures/continual_learning_rates.png)
 
 *Top, the same heatmaps for the 7B base and SEAL round 2 models at 1e-3 and 5e-4, and for SEAL round 2 at 1e-4. Bottom left, how much better SEAL is than base. Both models get the same 64 sequences, so for each sequence I subtract the base accuracy from the SEAL accuracy, once for the passage just trained on (the boxed cells) and once after all 8 passages (the last row). Hollow is lr 1e-3, filled is 5e-4. Bottom middle, the number of statements in each self-edit along the sequence. Bottom right, the number of intruder dimensions in the merged weights. Dotted is SEAL at 1e-4. Error bars and bands are one standard error over the 64 sequences. Answers are graded by Qwen2.5-14B-Instruct.*
+
+**Older knowledge.** The updates also hurt what the model knew before. I tested MMLU, TriviaQA and questions on the passages SEAL was trained on. Recalled facts suffer much more than MMLU, where the model only has to pick the right option. The TriviaQA answers keep their length, so this is real forgetting and not a change in answer style. The passages of the sequence itself are forgotten the most.
+
+| | Start | Change after 8 passages | Relative | Change with intruder scaling | Relative with intruder scaling |
+|---|---|---|---|---|---|
+| Passages of the sequence | 0.45 | −0.11 | −23 ± 3% | −0.10 | −23 ± 2% |
+| SEAL training passages | 0.26 | −0.04 | −16 ± 5% | −0.02 | −7 ± 3% |
+| TriviaQA (5-shot) | 0.52 | −0.08 | −15 ± 3% | −0.07 | −14 ± 3% |
+| MMLU (5-shot) | 0.74 | −0.02 | −3 ± 0.2% | −0.02 | −3 ± 0.2% |
+
+SEAL round 2 at 5e-4. For the passages of the sequence, start is the score on each passage right after training on it, and the change is how much of that is lost by the end of the sequence. The last passage is left out since nothing is trained after it. This row uses 64 sequences, the others 8. ± is one standard error over the sequences.
 
 ## Differences from the paper
 

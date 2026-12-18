@@ -52,3 +52,36 @@ def scale_intruder_dimensions(reference_U, model, scale, epsilon=0.5, k=10):
             U = svd(module.weight).U
         model_U[name] = U
     return model_U, scaled
+
+
+class IntruderTracker:
+    # counts intruders against the original model and optionally scales the strongest one of each q/v matrix after a merge
+    def __init__(self, model, count, scale=None, against_base=False):
+        self.count, self.scale, self.against_base = count, scale, against_base
+        self.base_U = get_qv_singular_vectors(model) if count or scale is not None else None
+        self.reference_U = dict(self.base_U) if scale is not None else None
+
+    def initial(self):
+        if not self.count:
+            return None
+        intruders = count_intruders(self.base_U, self.base_U)
+        # sanity check, the model compared with itself has no intruders
+        assert all(count == 0 for matrix in intruders.values() for count in matrix["counts"].values())
+        return intruders
+
+    def after_merge(self, model):
+        n_scaled, model_U = None, None
+        if self.scale is not None:
+            model_U, scaled = scale_intruder_dimensions(self.reference_U, model, self.scale)
+            n_scaled = len(scaled)
+            if self.against_base:
+                # each intruder is scaled once, its direction joins the reference so it is skipped later
+                for name, u in scaled.items():
+                    self.reference_U[name] = torch.cat([self.reference_U[name], u], dim=1)
+            else:
+                # only the intruders the next passage adds are scaled, so compare with this model
+                self.reference_U = model_U
+        intruders = None
+        if self.count:
+            intruders = count_intruders(self.base_U, model_U if model_U is not None else get_qv_singular_vectors(model))
+        return n_scaled, intruders
