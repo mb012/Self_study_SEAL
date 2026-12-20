@@ -131,6 +131,31 @@ The changed model writes slightly worse self-edits and also learns from them sli
 
 SEAL round 2 at 5e-4. For the passages of the sequence, start is the score on each passage right after training on it, and the change is how much of that is lost by the end of the sequence. The last passage is left out since nothing is trained after it. This row uses 64 sequences, the others 8. ± is one standard error over the sequences.
 
+**Do the updates overwrite each other?** An update could also erase an earlier passage by changing the same directions in the weights. A LoRA update ΔW = BA reads its input from the directions of A and writes its output to the directions of B. For every passage I measured how much of the later updates falls on these directions, compared with random directions and with the later updates of another sequence, whose passages have nothing to do with this one.
+
+```
+for each passage i in 1..7
+    for each q and v matrix
+        Q_in     = orthonormal basis of the rows of A_i         # d_in × 32, the input directions of update i
+        Q_out    = orthonormal basis of the columns of B_i      # d_out × 32, the output directions of update i
+        ΔW_later = ΔW_{i+1} + ... + ΔW_8                         # d_out × d_in, all updates after passage i
+        in    += ‖ΔW_later Q_in‖²                                # squared Frobenius norm
+        out   += ‖Q_outᵀ ΔW_later‖²
+        total += ‖ΔW_later‖²
+    input share = in / total,   output share = out / total
+
+random baseline     a random set of 32 directions gets 32 / d of the total on average
+unrelated baseline  the same computation with ΔW_later from the previous sequence, whose passages are unrelated
+```
+
+Later updates land on a passage's directions more than random ones would, but updates from an unrelated sequence also land there, on the output side almost as much. So a large part of what the updates share is a general direction that any training on a passage takes, not the facts of a particular passage. How much a passage is forgotten does not follow how much later updates overlap with it (Pearson r = 0.11 ± 0.04).
+
+![Overlap between updates](figures/update_overlap.png)
+
+*Left, the share of the later updates that falls on a passage's own input and output directions, averaged over passages 1 to 7. Right, the input (top) and output (bottom) share for each passage. Passage 1 is compared with the sum of the updates of passages 2 to 8, passage 7 only with the update of passage 8. SEAL round 2 at 5e-4, 64 sequences. Base gives the same numbers.*
+
+**Passages are not forgotten as a whole.** A passage has about five questions, and after training on it the answers keep changing in both directions. Of the questions answered right after training 39% are wrong at the end, but 14% of the wrong ones become right. To see how much of the spread between passages is real, I split the questions of each passage into two random halves and compared the forgetting on the two halves. They barely agree (Pearson r = 0.06 ± 0.04), so whether one fact of a passage is lost says almost nothing about the others.
+
 ## Differences from the paper
 
 ARC

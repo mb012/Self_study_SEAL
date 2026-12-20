@@ -85,25 +85,30 @@ def triviaqa_answers(tok, model, questions, aliases, shots="", batch_size=32, ma
 
 
 class GeneralEval:
-    # knowledge outside the passages of a sequence: MMLU, closed-book TriviaQA and QA on SEAL's training passages
-    def __init__(self, cfg, n_triviaqa=1000):
-        self.cfg = cfg
-        self.mmlu_prompts, self.mmlu_answers = build_mmlu_prompts()
-        self.shots, self.questions, self.aliases = load_triviaqa(n_triviaqa, cfg.seed)
+    # knowledge outside the passages of a sequence: MMLU, closed-book TriviaQA and QA on SEAL's training passages.
+    # light skips MMLU and 0-shot TriviaQA and uses fewer questions, 500 TriviaQA and 20 passages of each SEAL round
+    def __init__(self, cfg, n_triviaqa=1000, light=False):
+        self.cfg, self.light = cfg, light
+        self.shots, self.questions, self.aliases = load_triviaqa(500 if light else n_triviaqa, cfg.seed)
         self.train_passages = [p for start in cfg.round_train_starts
-                               for p in load_passages(cfg.train_file, cfg.n_train_passages, cfg.seed, start=start)]
+                               for p in load_passages(cfg.train_file, cfg.n_train_passages, cfg.seed, start=start)[:20 if light else None]]
+        if not light:
+            self.mmlu_prompts, self.mmlu_answers = build_mmlu_prompts()
 
     def __call__(self, tok, model, judge_tok, judge_model):
         model.eval()
-        preds = mmlu_predictions(tok, model, self.mmlu_prompts)
+        # with examples the answer format is given, so a drop only without them is a change of style
+        self.triviaqa = {"5shot": triviaqa_answers(tok, model, self.questions, self.aliases, self.shots)}
+        if not self.light:
+            self.triviaqa["0shot"] = triviaqa_answers(tok, model, self.questions, self.aliases)
         train_qa = [knowledge_eval(tok, model, judge_tok, judge_model, p, self.cfg.grader, self.cfg.eval.qa_max_new_tokens)[0]
                     for p in self.train_passages]
-        # with examples the answer format is given, so a drop only without them is a change of style
-        self.triviaqa = {"0shot": triviaqa_answers(tok, model, self.questions, self.aliases),
-                         "5shot": triviaqa_answers(tok, model, self.questions, self.aliases, self.shots)}
-        return {"mmlu": float(np.mean([p == a for p, a in zip(preds, self.mmlu_answers)])),
-                **{f"triviaqa_{k}": float(np.mean([r["correct"] for r in v])) for k, v in self.triviaqa.items()},
-                "seal_train_qa": float(np.mean(train_qa))}
+        scores = {f"triviaqa_{k}": float(np.mean([r["correct"] for r in v])) for k, v in self.triviaqa.items()}
+        scores["seal_train_qa"] = float(np.mean(train_qa))
+        if not self.light:
+            preds = mmlu_predictions(tok, model, self.mmlu_prompts)
+            scores["mmlu"] = float(np.mean([p == a for p, a in zip(preds, self.mmlu_answers)]))
+        return scores
 
 
 def main():

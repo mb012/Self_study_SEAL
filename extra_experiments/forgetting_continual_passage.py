@@ -10,6 +10,7 @@ import yaml
 from tqdm import tqdm
 
 from EM import KnowledgeExpectation
+from extra_experiments.drift import KLToStart, lora_factors, update_overlap
 from extra_experiments.general_eval import GeneralEval
 from extra_experiments.intruders import IntruderTracker
 from knowledge_main import load_passages
@@ -40,6 +41,10 @@ def parse_args():
     parser.add_argument("--scale_against_base", action="store_true", help="find intruders to scale against the original model, each scaled once, instead of the model before the passage")
     parser.add_argument("--self_edits_from_start", action="store_true", help="the unchanged model writes the self-edits of all passages before any training")
     parser.add_argument("--general_eval", action="store_true", help="after the last passage, evaluate MMLU, TriviaQA and QA on SEAL's training passages")
+    parser.add_argument("--light_general_eval", action="store_true", help="like --general_eval without MMLU, 5-shot TriviaQA on 500 questions and QA on 40 of SEAL's training passages")
+    parser.add_argument("--no_passage", action="store_true", help="train only on the self-edit, without the passage (kept if the self-edit is empty)")
+    parser.add_argument("--log_kl", action="store_true", help="after each passage, estimate KL(start || model) on answers the starting model samples for TriviaQA questions")
+    parser.add_argument("--update_overlap", action="store_true", help="at the end of each sequence, measure how much later LoRA updates fall on the directions of earlier ones")
     parser.add_argument("--n_pool", default=None, type=int, help="number of eval passages to draw from, defaults to cfg.eval.n_passages")
     return parser.parse_args()
 
@@ -58,6 +63,10 @@ def output_path(args, cfg, model_id):
         "_base" if scaling and args.scale_against_base else "",
         "_fromstart" if args.self_edits_from_start else "",
         "_general" if args.general_eval else "",
+        "_generallight" if args.light_general_eval and not args.general_eval else "",
+        "_nopassage" if args.no_passage else "",
+        "_kl" if args.log_kl else "",
+        "_overlap" if args.update_overlap else "",
     ])
     out_dir = f"{cfg.folder}/extra_experiments"
     os.makedirs(out_dir, exist_ok=True)
@@ -80,12 +89,13 @@ def evaluate_passages(tok, model, judge, records, cfg, out_path, accs, seq, step
         accs[(step, j)].append(accuracy)
 
 
-def run_sequence(seq, records, args, cfg, model_id, lr, judge, out_path, accs, device):
+def run_sequence(seq, records, args, cfg, model_id, lr, judge, out_path, accs, device, kl_to_start=None):
     set_seed(cfg.seed + seq)
     tok, model = load_model(device, model_id=model_id)
     tracker = IntruderTracker(model, args.count_intruders, args.intruder_scale, args.scale_against_base)
     model.eval()
-    evaluate_passages(tok, model, judge, records, cfg, out_path, accs, seq, 0, intruders=tracker.initial())
+    kl = kl_to_start(model) if kl_to_start else None
+    evaluate_passages(tok, model, judge, records, cfg, out_path, accs, seq, 0, intruders=tracker.initial(), kl=kl)
 
     generator_cls = InlineSplitSelfEditGenerator if args.split_inline else KnowledgeSelfEditGenerator
     generator = generator_cls.from_config(tok, model, cfg.self_edit)
@@ -95,19 +105,26 @@ def run_sequence(seq, records, args, cfg, model_id, lr, judge, out_path, accs, d
     expectation.trainer.pad_token_id = tok.eos_token_id
 
     self_edits = [write_self_edit(generator, record) for record in records] if args.self_edits_from_start else None
+    updates = []
     for i, record in enumerate(records):
         self_edit = self_edits[i] if self_edits else write_self_edit(generator, record)
         inputs, labels = expectation.build_ttt_data(record, self_edit["self_edit"])
+        if args.no_passage and self_edit["self_edit"]:
+            # the passage is the last document
+            inputs, labels = inputs[:-1], labels[:-1]
         lora_model = create_lora(model, cfg.lora_data_generation)
         expectation.trainer.train(model, inputs, labels, lr=lr, n_epochs=cfg.lora_data_generation.training.n_epochs)
+        if args.update_overlap:
+            updates.append(lora_factors(lora_model))
         model = lora_model.merge_and_unload()
         n_scaled, intruders = tracker.after_merge(model)
         model.eval()
         generator.model = model
         expectation.model = model
+        kl = kl_to_start(model) if kl_to_start else None
         evaluate_passages(tok, model, judge, records, cfg, out_path, accs, seq, i + 1,
-                          **self_edit, n_scaled=n_scaled, intruders=intruders)
-    return tok, model
+                          **self_edit, n_scaled=n_scaled, intruders=intruders, kl=kl)
+    return tok, model, updates
 
 
 def main():
@@ -125,27 +142,39 @@ def main():
     eval_records = load_passages(cfg.eval_file, args.n_pool or cfg.eval.n_passages, cfg.seed)
     judge = load_model(device, model_id=cfg.eval.judge_model_id)
 
-    if args.general_eval:
-        # the unchanged model is the same in every sequence, so it is evaluated once
-        general_eval = GeneralEval(cfg)
+    # the unchanged model is the same in every sequence, so what is measured on it is done once
+    kl_to_start = None
+    run_general_eval = args.general_eval or args.light_general_eval
+    if run_general_eval or args.log_kl:
         tok, model = load_model(device, model_id=model_id)
-        general_before = general_eval(tok, model, *judge)
-        append_record(out_path.replace(".jsonl", "_triviaqa.jsonl"), {"seq": None, **general_eval.triviaqa})
+        model.eval()
+        if run_general_eval:
+            general_eval = GeneralEval(cfg, light=not args.general_eval)
+            general_before = general_eval(tok, model, *judge)
+            append_record(out_path.replace(".jsonl", "_triviaqa.jsonl"), {"seq": None, **general_eval.triviaqa})
+        if args.log_kl:
+            kl_to_start = KLToStart(tok, model, cfg.seed)
         del model
         torch.cuda.empty_cache()
 
     rng = random.Random(cfg.seed)
     accs = defaultdict(list)  # (step, passage_idx) -> accuracies over sequences
+    previous_updates = None
     for s in tqdm(range(args.continual_repeat)):
         # always sample n_records, so the rng and the passages are the same as in full runs
         records = rng.sample(eval_records, args.n_records)[:args.n_steps]
-        tok, model = run_sequence(s, records, args, cfg, model_id, lr, judge, out_path, accs, device)
-        if args.general_eval:
+        tok, model, updates = run_sequence(s, records, args, cfg, model_id, lr, judge, out_path, accs, device, kl_to_start)
+        if args.update_overlap:
+            # the previous sequence's updates are the baseline of unrelated passages
+            for overlap in update_overlap(updates, previous_updates):
+                append_record(out_path.replace(".jsonl", "_overlap.jsonl"), {"seq": s, **overlap})
+            previous_updates = updates
+        if run_general_eval:
             general_after = general_eval(tok, model, *judge)
             append_record(out_path.replace(".jsonl", "_triviaqa.jsonl"), {"seq": s, **general_eval.triviaqa})
             append_record(out_path.replace(".jsonl", "_scores.jsonl"), {"seq": s, "before": general_before, "after": general_after})
             print(f"seq {s} before {general_before} after {general_after}", flush=True)
-        del model
+        del model, updates
         torch.cuda.empty_cache()
 
     n = len(records)
