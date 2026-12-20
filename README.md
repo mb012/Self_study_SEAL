@@ -99,18 +99,7 @@ Here the model learns 8 passages one after the other. For each passage it writes
 
 Neither swap closes the gap, and all differences are within noise. The gap starts before any training, so it most likely comes from the judge (GPT-4.1 in the paper) or the random passages.
 
-**A smaller learning rate.** With half the learning rate (5e-4) most of the forgetting goes away. Each passage is learned at least as well, passages not trained yet are barely hurt, and both models end better than they started. The self-edits also stay long. With the larger learning rate they get shorter along the sequence, so later passages get less training data. Going five times lower (1e-4) removes almost all the forgetting, but each passage is also learned much less, and SEAL ends below where it ends with 5e-4.
-
-**SEAL vs base.** At the smaller learning rate SEAL learns each passage clearly better than the base model, by about 5 points right after training. The advantage is largest on the first passage, where the model is still unchanged like in SEAL's training. There SEAL is about 10 points ahead of base, and on later passages only about 4. It also seems to forget more, and after all 8 passages the difference is small and within noise. SEAL's reward only looks at the model right after a single update, so nothing in its training asks for knowledge that lasts.
-
-**Why the advantage shrinks.** After the first passage the model is no longer the one SEAL was trained on. Both the model that writes the self-edit and the model that is trained on it have changed. To separate the two I reran passages 2 to 8 with self-edits written by the original SEAL model, and trained each self-edit again on the original model instead of the changed one. The table shows the average gain on passages 2 to 8 for SEAL at 5e-4.
-
-| Self-edit written by | Trained on the changed model | Trained on the original model |
-|---|---|---|
-| Changed model | 0.18 ± 0.01 | 0.20 ± 0.01 |
-| Original model | 0.20 ± 0.01 | 0.21 ± 0.01 |
-
-The changed model writes slightly worse self-edits and also learns from them slightly worse, by about 2 points each.
+**A smaller learning rate.** With half the learning rate (5e-4) most of the forgetting goes away. Each passage is learned at least as well, untrained passages are barely hurt, and both models end above where they started. At 1e-3 the self-edits also shrink along the sequence, leaving later passages less to train on. At 1e-4 almost nothing is forgotten, but much less is learned, and SEAL ends below its 5e-4 result.
 
 **Intruder dimensions.** [LoRA vs Full Fine-tuning: An Illusion of Equivalence](https://arxiv.org/abs/2410.21228) showed that LoRA adds new high-ranking directions to the weights, called intruder dimensions, and that scaling down the strongest one in each matrix after a fine-tune reduces forgetting. In its continual learning experiment, with six complete datasets trained one after the other, it also linked the loss of earlier tasks to them, but only counted them there. My setting is different, each update is a LoRA on the q and v matrices trained on a single passage, a much smaller change than a fine-tune on a whole dataset. I counted intruders after every passage, top singular vectors with similarity below 0.5 to all original ones. They grow with every passage, and the smaller learning rate cuts them about five times, together with the forgetting. SEAL has more than base mostly because its longer self-edits give more training documents.
 
