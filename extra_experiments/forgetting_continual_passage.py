@@ -10,6 +10,7 @@ import yaml
 from tqdm import tqdm
 
 from EM import KnowledgeExpectation
+from extra_experiments.augmentation import REWRITES, generate_versions, training_documents
 from extra_experiments.drift import KLToStart, lora_factors, update_overlap
 from extra_experiments.general_eval import GeneralEval
 from extra_experiments.intruders import IntruderTracker
@@ -45,6 +46,8 @@ def parse_args():
     parser.add_argument("--no_passage", action="store_true", help="train only on the self-edit, without the passage (kept if the self-edit is empty)")
     parser.add_argument("--log_kl", action="store_true", help="after each passage, estimate KL(start || model) on answers the starting model samples for TriviaQA questions")
     parser.add_argument("--update_overlap", action="store_true", help="at the end of each sequence, measure how much later LoRA updates fall on the directions of earlier ones")
+    parser.add_argument("--augment", default=None, choices=list(REWRITES), help="train on rewrites of the passage that the current model writes, instead of a self-edit")
+    parser.add_argument("--n_versions", default=5, type=int, help="rewrites per passage with --augment")
     parser.add_argument("--n_pool", default=None, type=int, help="number of eval passages to draw from, defaults to cfg.eval.n_passages")
     return parser.parse_args()
 
@@ -67,6 +70,7 @@ def output_path(args, cfg, model_id):
         "_nopassage" if args.no_passage else "",
         "_kl" if args.log_kl else "",
         "_overlap" if args.update_overlap else "",
+        f"_aug{args.augment}" if args.augment else "",
     ])
     out_dir = f"{cfg.folder}/extra_experiments"
     os.makedirs(out_dir, exist_ok=True)
@@ -79,6 +83,19 @@ def write_self_edit(generator, record):
     items = items or []
     return {"n_items": len(items), "self_edit": items, "raw_text": raw_text,
             "hit_limit": generator.last_hit_limit, "n_failed": len(failed)}
+
+
+def write_augmentation(tok, model, record, condition, n, cfg):
+    versions, n_failed = generate_versions(tok, model, record, condition, n, cfg.self_edit)
+    return {"n_items": len(versions), "self_edit": training_documents(versions, n, record), "raw_text": None,
+            "hit_limit": False, "n_failed": n_failed}
+
+
+def training_data(args, cfg, tok, model, generator, record):
+    # what the current model writes for the passage, a self-edit or rewrites, saved under the self-edit fields
+    if args.augment:
+        return write_augmentation(tok, model, record, args.augment, args.n_versions, cfg)
+    return write_self_edit(generator, record)
 
 
 def evaluate_passages(tok, model, judge, records, cfg, out_path, accs, seq, step, **extra):
@@ -104,10 +121,11 @@ def run_sequence(seq, records, args, cfg, model_id, lr, judge, out_path, accs, d
     expectation.trainer.pad_to_length = args.pad_to_length
     expectation.trainer.pad_token_id = tok.eos_token_id
 
-    self_edits = [write_self_edit(generator, record) for record in records] if args.self_edits_from_start else None
+    self_edits = ([training_data(args, cfg, tok, model, generator, record) for record in records]
+                  if args.self_edits_from_start else None)
     updates = []
     for i, record in enumerate(records):
-        self_edit = self_edits[i] if self_edits else write_self_edit(generator, record)
+        self_edit = self_edits[i] if self_edits else training_data(args, cfg, tok, model, generator, record)
         inputs, labels = expectation.build_ttt_data(record, self_edit["self_edit"])
         if args.no_passage and self_edit["self_edit"]:
             # the passage is the last document
