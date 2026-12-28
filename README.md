@@ -71,29 +71,29 @@ On the same passages SEAL beats the base self-edits by 7.1 ± 2.2 points after t
 
 SEAL clearly beats the base model's self-edits. The experiments below ask where that gain comes from, all on the knowledge task and, unless noted, with the 7B model and the setup of the table above.
 
-| | Accuracy |
-|---|---|
-| Train on passage only | 34.0 |
-| Passage repeated 6 times | 32.4 |
-| Passage + base model self-edits | 40.7 |
-| Passage + base model self-edits, temperature 0.6 | 42.1 |
-| Passage + base model self-edits, temperature 0.3 | 45.5 |
-| Passage + SEAL self-edits (1 round, worst pick) | 42.8 |
-| Passage + SEAL self-edits (1 round, random pick) | 45.2 |
-| Passage + SEAL self-edits (1 round, best pick) | 46.7 |
-| Passage + SEAL self-edits (2 rounds, best pick) | 47.8 |
-| Passage + 5 base model self-edits | 53.7 |
-| Passage + 5 reorderings | 51.1 |
-| Passage + 5 paraphrases | 53.6 |
-| Passage + 5 paraphrased reorderings | 54.4 |
+| | Accuracy | Gold answer in the written text |
+|---|---|---|
+| Train on passage only | 34.0 | |
+| Passage repeated 6 times | 32.4 | |
+| Passage + base model self-edits | 40.7 | 48% |
+| Passage + base model self-edits, temperature 0.6 | 42.1 | 55% |
+| Passage + base model self-edits, temperature 0.3 | 45.5 | 59% |
+| Passage + SEAL self-edits (1 round, worst pick) | 42.8 | 54% |
+| Passage + SEAL self-edits (1 round, random pick) | 45.2 | 60% |
+| Passage + SEAL self-edits (1 round, best pick) | 46.7 | 63% |
+| Passage + SEAL self-edits (2 rounds, best pick) | 47.8 | 70% |
+| Passage + 5 base model self-edits | 53.7 | 81% |
+| Passage + 5 reorderings | 51.1 | 98% |
+| Passage + 5 paraphrases | 53.6 | 81% |
+| Passage + 5 paraphrased reorderings | 54.4 | 87% |
 
-Self-edits are sampled at temperature 1 unless noted. Worst and random pick are SEAL round 1 fine-tuned on the self-edit with the lowest reward, or a random one, of each training passage instead of the best one. The last four rows train on five versions per passage, all written by the base model, with nothing picked.
+Self-edits are sampled at temperature 1 unless noted. Worst and random pick are SEAL round 1 fine-tuned on the self-edit with the lowest reward, or a random one, of each training passage instead of the best one. The last four rows train on five versions per passage, all written by the base model, with nothing picked. The last column is the share of questions whose gold answer appears in what the model wrote, in all five versions together for the last four rows. The passage itself contains all of them.
 
 **Content or extra training?** Training on the passage six times, as many as there are items in a base self-edit, is no better than training on it once. The gain from self-edits comes from what they say, not from more training steps.
 
-**Selection or fine-tuning?** SEAL self-edits contain the gold answer more often than base self-edits (70% vs 48%). But fine-tuning on a random self-edit of each training passage gets almost the same gain as on the best one, and even the worst one gets part of it. The base model at temperature 0.3, with no training, matches the random pick model in accuracy and in how often the gold answer appears. So most of SEAL's gain is lower entropy sampling, a closer restatement of the passage, not better self-edits found by the reward. This resembles [Spurious Rewards](https://arxiv.org/abs/2506.10947), where RL with random rewards improves Qwen2.5-Math almost as much as with real ones. There the effect did not carry over to other model families, and all my knowledge runs use Qwen.
+**Selection or fine-tuning?** SEAL self-edits contain the gold answer more often than base self-edits. But fine-tuning on a random self-edit of each training passage gets almost the same gain as on the best one, and even the worst one gets part of it. The base model at temperature 0.3, with no training, matches the random pick model in accuracy and in how often the gold answer appears. So most of SEAL's gain is lower entropy sampling, a closer restatement of the passage, not better self-edits found by the reward. This resembles [Spurious Rewards](https://arxiv.org/abs/2506.10947), where RL with random rewards improves Qwen2.5-Math almost as much as with real ones. There the effect did not carry over to other model families, and all my knowledge runs use Qwen.
 
-**More versions instead of a better one.** Training on five base self-edits of a passage instead of one beats SEAL by 6 points, with no RL. Five paraphrases of the passage do the same, at the same number of tokens and the same share of gold answers. This matches [Physics of Language Models 3.1](https://arxiv.org/abs/2309.14316), where rephrasing and reordering the training text makes its facts extractable. What helps here is seeing the same facts several times in different words, and this is what self-edits do too. A self-edit is one more restatement of the passage, and five of them help more than one better one.
+**More versions instead of a better one.** Training on five base self-edits of a passage instead of one beats SEAL by 6 points, with no RL. Five paraphrases of the passage do the same, at the same number of tokens and the same share of gold answers. This matches [Physics of Language Models 3.1](https://arxiv.org/abs/2309.14316), where rephrasing and reordering the training text makes its facts extractable. Containing the answer is not enough, reorderings contain almost all of them but score lower than paraphrases. What helps here is seeing the same facts several times in different words, and this is what self-edits do too. A self-edit is one more restatement of the passage, and five of them help more than one better one.
 
 **Reward noise.** This also explains why the selection adds so little. The same self-edit trained several times gets quite different scores, and even after averaging 3 runs this noise is about as large as the real quality differences between the self-edits of one passage. With 20 passages per round SEAL did not beat the base model, with 50 it did. I fixed the two sources of randomness in test-time training separately (3B, 20 passages × 5 runs):
 
